@@ -30,7 +30,7 @@ import evdev
 import psutil
 from evdev import ecodes
 
-VERSION = "1.17"
+VERSION = "1.18"
 
 BASE_DIR = Path(__file__).resolve().parent
 # SPLITTER screens (2026-11-28): a Pi 5 can show two different pictures,
@@ -64,6 +64,14 @@ RESTART_BACKOFF_SECONDS = 3
 # so a genuinely broken app still can't tight-loop.
 OPENVT_RACE_EXIT_CODE = 8
 OPENVT_RACE_BACKOFF_SECONDS = 0.2
+# Crash-loop brake (2026-11-28): an app that keeps dying within
+# QUICK_EXIT_SECONDS of launch gets a growing pause instead of a relaunch
+# every few seconds forever. Each relaunch switches consoles, and on a
+# SPLITTER Pi every switch blinks BOTH screens -- a crashing IDENTIFY
+# strobed HIDEF-0 and HIDEF-1 every ~2 s. The count resets once the app
+# stays up longer than QUICK_EXIT_SECONDS.
+QUICK_EXIT_SECONDS = 30
+CRASH_BACKOFF_SECONDS = [3, 3, 3, 10, 30, 60]  # by consecutive quick exits
 TERM_GRACE_SECONDS = 3
 POLL_INTERVAL_SECONDS = 1
 HARDWARE_REFRESH_SECONDS = 30  # how often to re-poll per-app readiness (same cadence as scrutinizer.py's)
@@ -718,6 +726,7 @@ class Supervisor:
                 "openvt", "-f", "-c", str(1 + SCREEN), "-w", "--", SCREEN_PYTHON, script]
 
     def run(self):
+        quick_exits = 0
         while True:
             self.reload_event.clear()
             if self._identify_active():
@@ -764,15 +773,19 @@ class Supervisor:
 
             if self.reload_event.is_set():
                 self._terminate_current()
+                quick_exits = 0  # a new assignment/restart starts fresh
             else:
-                backoff = (
-                    OPENVT_RACE_BACKOFF_SECONDS
-                    if proc.returncode == OPENVT_RACE_EXIT_CODE
-                    else RESTART_BACKOFF_SECONDS
-                )
-                print(f"[strings] {app} exited (code {proc.returncode}), "
-                      f"restarting in {backoff}s", flush=True)
-                time.sleep(backoff)
+                ran = time.time() - self.app_started_at if self.app_started_at else 0
+                quick_exits = quick_exits + 1 if ran < QUICK_EXIT_SECONDS else 0
+                if proc.returncode == OPENVT_RACE_EXIT_CODE and quick_exits <= 1:
+                    backoff = OPENVT_RACE_BACKOFF_SECONDS
+                else:
+                    backoff = CRASH_BACKOFF_SECONDS[min(max(quick_exits - 1, 0), len(CRASH_BACKOFF_SECONDS) - 1)]
+                print(f"[strings] {app} exited (code {proc.returncode}) after {ran:.0f}s, "
+                      f"restarting in {backoff}s"
+                      + (f" ({quick_exits} quick exits in a row)" if quick_exits > 1 else ""), flush=True)
+                # wait, but wake early for a new /assign or /restart
+                self.reload_event.wait(backoff)
 
 
 def make_handler(supervisor, readiness_checker, relay_device):
