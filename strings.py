@@ -845,9 +845,6 @@ def make_handler(supervisor, readiness_checker, relay_device):
                     self._send_json(400, {"error": f"page must be one of {list(IDENTIFY_PAGES)}, "
                                                    f"color one of {list(IDENTIFY_COLORS)}"})
                     return
-                if SCREEN > 0:
-                    self._send_json(409, {"error": "identify isn't on SPLITTER screens yet"})
-                    return
                 if not Path(IDENTIFY_COMMAND[0]).exists():
                     self._send_json(409, {"error": "identify isn't installed on this puppet"})
                     return
