@@ -139,7 +139,7 @@ KNOWN_APPS = set(LAUNCH_COMMANDS)
 
 # Apps that can draw into a SPLITTER screen (they honor SPLITTER_SCREEN +
 # STRINGS_INPUT). Everything else reads "not_compatible" on screen N>0.
-SPLITTER_APPS = {"bars"}
+SPLITTER_APPS = {"bars", "joanjett", "spacetruckin", "thunderstruck", "loudness", "channel38"}
 # Apps that take over the display hardware (DRM) themselves -- mpv,
 # Chromium. On a SPLITTER Pi, screen 0 stops SPLITTER while one runs (the
 # other screen goes dark) and starts it again afterwards.
