@@ -714,7 +714,7 @@ class Supervisor:
         return ["sudo", "env",
                 f"SPLITTER_SCREEN=/dev/shm/splitter-{SCREEN}.json",
                 f"STRINGS_INPUT={RELAY_NAME}",
-                "SDL_AUDIODRIVER=alsa", f"AUDIODEV=plughw:CARD=vc4hdmi{SCREEN}", f"ALSA_CARD=vc4hdmi{SCREEN}",
+                "SDL_AUDIODRIVER=alsa", f"AUDIODEV=hdmi:CARD=vc4hdmi{SCREEN}", f"ALSA_CARD=vc4hdmi{SCREEN}",
                 "openvt", "-f", "-c", str(1 + SCREEN), "-w", "--", SCREEN_PYTHON, script]
 
     def run(self):
