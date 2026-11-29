@@ -33,8 +33,23 @@ from evdev import ecodes
 VERSION = "1.17"
 
 BASE_DIR = Path(__file__).resolve().parent
-STATE_PATH = BASE_DIR / "state.json"
-PORT = 8420
+# SPLITTER screens (2026-11-28): a Pi 5 can show two different pictures,
+# one per HDMI port (see /opt/splitter). Screen 0 is the normal STRINGS
+# (fb0, HDMI0) -- STRINGS_SCREEN unset or 0 behaves exactly as before.
+# Screen N>0 is a second "virtual puppet" STRINGS on the same Pi
+# (strings-N.service): its own port, state file and relay keyboard, and its
+# apps draw into SPLITTER's /dev/shm screen N with HDMI N's own audio.
+SCREEN = int(os.environ.get("STRINGS_SCREEN", "0") or 0)
+# Set on screen 0 of a Pi that runs SPLITTER: lets it stop SPLITTER for
+# apps that need the display hardware themselves (DRM_APPS below).
+SPLITTER_HOST = os.environ.get("STRINGS_SPLITTER", "") == "1"
+STATE_PATH = BASE_DIR / ("state.json" if SCREEN == 0 else f"state-{SCREEN}.json")
+PORT = 8420 + SCREEN
+RELAY_NAME = "strings-remote-relay" if SCREEN == 0 else f"strings-remote-relay-{SCREEN}"
+# Screen-N apps run under this python3 symlink, so each STRINGS can tell
+# its own app processes from the other screen's copy of the same app.
+SCREEN_PYTHON = f"/opt/splitter/bin/python3-s{SCREEN}"
+SCREEN_MARKER = "python3-s"
 RESTART_BACKOFF_SECONDS = 3
 # openvt's own exit code (propagated through sudo) when it fails to grab
 # VT1 right after a switch, printing "Couldn't deallocate console 1" --
@@ -121,6 +136,14 @@ LAUNCH_COMMANDS = {
     "exitrow": ["/usr/local/bin/exitrow"],
 }
 KNOWN_APPS = set(LAUNCH_COMMANDS)
+
+# Apps that can draw into a SPLITTER screen (they honor SPLITTER_SCREEN +
+# STRINGS_INPUT). Everything else reads "not_compatible" on screen N>0.
+SPLITTER_APPS = {"bars"}
+# Apps that take over the display hardware (DRM) themselves -- mpv,
+# Chromium. On a SPLITTER Pi, screen 0 stops SPLITTER while one runs (the
+# other screen goes dark) and starts it again afterwards.
+DRM_APPS = {"tvdinner", "sportatorium", "weatherstar"}
 
 # Absolute script paths for the actual pkill sweep below -- distinct
 # from LAUNCH_COMMANDS, whose values are the /usr/local/bin/<app>
@@ -338,7 +361,7 @@ def create_relay_device():
     try:
         return evdev.UInput(
             {ecodes.EV_KEY: list(RELAY_KEYS.values())},
-            name="strings-remote-relay",
+            name=RELAY_NAME,
         )
     except OSError as exc:
         print(f"[strings] couldn't create relay input device: {exc}", flush=True)
@@ -471,6 +494,9 @@ class ReadinessChecker:
         for app, check in HW_CHECKS.items():
             if not Path(f"/usr/local/bin/{app}").exists():
                 readiness[app] = "not_installed"
+                continue
+            if SCREEN > 0 and app not in SPLITTER_APPS:
+                readiness[app] = "not_compatible"
                 continue
             if check is None:
                 readiness[app] = "ready"
@@ -628,20 +654,68 @@ class Supervisor:
         # starts with "sudo " -- a space right after "sudo" breaks the
         # match at that position, and the `^` anchor prevents retrying
         # elsewhere in the string, so it's still correctly excluded.
+        #
+        # SPLITTER screens (2026-11-28): two STRINGS can run the same app
+        # on one Pi, so matching is done here over /proc instead of
+        # pkill patterns -- screen 0 only touches processes WITHOUT a
+        # python3-sN interpreter in their command line, screen N only
+        # ones WITH python3-sN. Otherwise identical: the deepest python
+        # process gets SIGTERM first, then everything matching gets
+        # SIGKILL after the grace period.
         KILL_GRACE_SECONDS = 1.0
         scripts = [*APP_SCRIPTS.values(), IDENTIFY_SCRIPT]
-        for script in scripts:
-            subprocess.run(["sudo", "pkill", "-15", "-f", f"^[^ ]*python3 {script}"], capture_output=True)
+        mine = Supervisor._screen_procs(scripts)
+        deepest = [pid for pid, argv in mine
+                   if len(argv) >= 2 and re.fullmatch(r"[^ ]*python3(-s\d+)?", argv[0]) and argv[1] in scripts]
+        if deepest:
+            subprocess.run(["sudo", "kill", "-15", *map(str, deepest)], capture_output=True)
         time.sleep(KILL_GRACE_SECONDS)
-        for script in scripts:
-            subprocess.run(["sudo", "pkill", "-9", "-f", script], capture_output=True)
+        rest = [pid for pid, _ in Supervisor._screen_procs(scripts)]
+        if rest:
+            subprocess.run(["sudo", "kill", "-9", *map(str, rest)], capture_output=True)
+
+    @staticmethod
+    def _screen_procs(scripts):
+        """[(pid, argv)] of app processes (any layer: sudo/openvt/python)
+        that belong to THIS screen's STRINGS."""
+        out = []
+        me = os.getpid()
+        for p in psutil.process_iter(["pid", "cmdline"]):
+            argv = p.info["cmdline"] or []
+            if p.info["pid"] == me or not argv:
+                continue
+            line = " ".join(argv)
+            if not any(sc in line for sc in scripts):
+                continue
+            ours = (SCREEN_PYTHON in line) if SCREEN > 0 else (SCREEN_MARKER not in line)
+            if ours:
+                out.append((p.info["pid"], argv))
+        return out
 
     def _try_launch(self, app):
+        if SPLITTER_HOST and SCREEN == 0:
+            # DRM apps need the display hardware SPLITTER is holding
+            want = "stop" if app in DRM_APPS else "start"
+            subprocess.run(["sudo", "systemctl", want, "splitter"], capture_output=True)
         try:
+            if SCREEN > 0:
+                return subprocess.Popen(self._screen_command(app))
             return subprocess.Popen(IDENTIFY_COMMAND if app == IDENTIFY_APP else LAUNCH_COMMANDS[app])
         except OSError as exc:
             print(f"[strings] failed to launch {app!r}: {exc}", flush=True)
             return None
+
+    @staticmethod
+    def _screen_command(app):
+        """Screen N>0: the app's script under python3-sN, on its own VT
+        (no switch -- SPLITTER owns the display), drawing into SPLITTER
+        screen N with HDMI N's audio and only its own relay keyboard."""
+        script = IDENTIFY_SCRIPT if app == IDENTIFY_APP else APP_SCRIPTS[app]
+        return ["sudo", "env",
+                f"SPLITTER_SCREEN=/dev/shm/splitter-{SCREEN}.json",
+                f"STRINGS_INPUT={RELAY_NAME}",
+                "SDL_AUDIODRIVER=alsa", f"AUDIODEV=plughw:CARD=vc4hdmi{SCREEN}", f"ALSA_CARD=vc4hdmi{SCREEN}",
+                "openvt", "-f", "-c", str(1 + SCREEN), "-w", "--", SCREEN_PYTHON, script]
 
     def run(self):
         while True:
@@ -719,6 +793,7 @@ def make_handler(supervisor, readiness_checker, relay_device):
                 status["agent_uptime_s"] = round(time.time() - supervisor.start_time, 1)
                 status["hardware"] = readiness_checker.get()
                 status["hostname"] = socket.gethostname()
+                status["screen"] = SCREEN
                 status["versions"] = {app: read_app_version(path) for app, path in VERSION_PATHS.items()}
                 self._send_json(200, status)
             else:
@@ -754,6 +829,9 @@ def make_handler(supervisor, readiness_checker, relay_device):
                 if app and not Path(LAUNCH_COMMANDS[app][0]).exists():
                     self._send_json(409, {"error": f"{app!r} is a known app but isn't installed on this puppet"})
                     return
+                if app and SCREEN > 0 and app not in SPLITTER_APPS:
+                    self._send_json(409, {"error": f"{app!r} can't draw on SPLITTER screen {SCREEN} (not compatible)"})
+                    return
                 supervisor.assign(app or None)
                 self._send_json(200, {"ok": True, "app": app or None})
             elif self.path == "/identify":
@@ -766,6 +844,9 @@ def make_handler(supervisor, readiness_checker, relay_device):
                 if page not in IDENTIFY_PAGES or color not in IDENTIFY_COLORS:
                     self._send_json(400, {"error": f"page must be one of {list(IDENTIFY_PAGES)}, "
                                                    f"color one of {list(IDENTIFY_COLORS)}"})
+                    return
+                if SCREEN > 0:
+                    self._send_json(409, {"error": "identify isn't on SPLITTER screens yet"})
                     return
                 if not Path(IDENTIFY_COMMAND[0]).exists():
                     self._send_json(409, {"error": "identify isn't installed on this puppet"})
