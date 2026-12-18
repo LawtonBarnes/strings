@@ -30,7 +30,7 @@ import evdev
 import psutil
 from evdev import ecodes
 
-VERSION = "1.18"
+VERSION = "1.19"
 
 BASE_DIR = Path(__file__).resolve().parent
 # SPLITTER screens (2026-11-28): a Pi 5 can show two different pictures,
@@ -529,7 +529,10 @@ class Supervisor:
         self.app = None
         self.app_started_at = None
         self.reload_event = threading.Event()
-        self.start_time = time.time()
+        # Durations use the monotonic clock: Pis without an RTC boot on
+        # fake-hwclock time and jump hours forward at the first NTP sync,
+        # which inflated wall-clock uptimes (2026-12-18).
+        self.start_time = time.monotonic()
         self.identify = None  # {"page", "color", "until"} while IDENTIFY is showing
 
     def current_status(self):
@@ -539,13 +542,13 @@ class Supervisor:
                 "app": self.app,
                 "pid": self.proc.pid if alive else None,
                 "app_uptime_s": (
-                    round(time.time() - self.app_started_at, 1)
+                    round(time.monotonic() - self.app_started_at, 1)
                     if (alive and self.app_started_at)
                     else None
                 ),
                 "identify": (
                     {"page": self.identify["page"], "color": self.identify["color"],
-                     "remaining_s": round(max(0.0, self.identify["until"] - time.time()))}
+                     "remaining_s": round(max(0.0, self.identify["until"] - time.monotonic()))}
                     if self.identify else None
                 ),
             }
@@ -567,7 +570,7 @@ class Supervisor:
         with self.lock:
             was_on = self.identify is not None
             self.identify = {"page": page, "color": color,
-                             "until": time.time() + IDENTIFY_TIMEOUT_SECONDS}
+                             "until": time.monotonic() + IDENTIFY_TIMEOUT_SECONDS}
         if not was_on:
             self.reload_event.set()
 
@@ -584,7 +587,7 @@ class Supervisor:
         with self.lock:
             if self.identify is None:
                 return False
-            if time.time() < self.identify["until"]:
+            if time.monotonic() < self.identify["until"]:
                 return True
             self.identify = None
         print("[strings] identify timed out, restoring assigned app", flush=True)
@@ -764,7 +767,7 @@ class Supervisor:
             with self.lock:
                 self.app = app
                 self.proc = proc
-                self.app_started_at = time.time()
+                self.app_started_at = time.monotonic()
 
             while proc.poll() is None and not self.reload_event.is_set():
                 time.sleep(POLL_INTERVAL_SECONDS)
@@ -775,7 +778,7 @@ class Supervisor:
                 self._terminate_current()
                 quick_exits = 0  # a new assignment/restart starts fresh
             else:
-                ran = time.time() - self.app_started_at if self.app_started_at else 0
+                ran = time.monotonic() - self.app_started_at if self.app_started_at else 0
                 quick_exits = quick_exits + 1 if ran < QUICK_EXIT_SECONDS else 0
                 if proc.returncode == OPENVT_RACE_EXIT_CODE and quick_exits <= 1:
                     backoff = OPENVT_RACE_BACKOFF_SECONDS
@@ -803,7 +806,7 @@ def make_handler(supervisor, readiness_checker, relay_device):
                 status = supervisor.current_status()
                 status.update(gather_stats())
                 status["agent_version"] = VERSION
-                status["agent_uptime_s"] = round(time.time() - supervisor.start_time, 1)
+                status["agent_uptime_s"] = round(time.monotonic() - supervisor.start_time, 1)
                 status["hardware"] = readiness_checker.get()
                 status["hostname"] = socket.gethostname()
                 status["screen"] = SCREEN
