@@ -65,7 +65,7 @@ sudo systemctl enable --now strings
 
 ## Currently supported apps
 
-`bars`, `loudness`, `channel38`, `weatherstar`, `bebop`, `joanjett` --
+`bars`, `loudness`, `channel38`, `channel18`, `weatherstar`, `bebop`, `joanjett` --
 see `LAUNCH_COMMANDS`/`APP_SCRIPTS` near the top of `strings.py` for the
 exact launcher/script paths each one maps to. Adding a new sibling app
 means adding it to both of those dicts (and `VERSION_PATHS` if you want

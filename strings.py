@@ -133,6 +133,7 @@ LAUNCH_COMMANDS = {
     "bars": ["/usr/local/bin/bars"],
     "loudness": ["/usr/local/bin/loudness"],
     "channel38": ["/usr/local/bin/channel38"],
+    "channel18": ["/usr/local/bin/channel18"],
     "weatherstar": ["/usr/local/bin/weatherstar"],
     "bebop": ["/usr/local/bin/bebop"],
     "joanjett": ["/usr/local/bin/joanjett"],
@@ -147,7 +148,7 @@ KNOWN_APPS = set(LAUNCH_COMMANDS)
 
 # Apps that can draw into a SPLITTER screen (they honor SPLITTER_SCREEN +
 # STRINGS_INPUT). Everything else reads "not_compatible" on screen N>0.
-SPLITTER_APPS = {"bars", "joanjett", "spacetruckin", "thunderstruck", "loudness", "channel38"}
+SPLITTER_APPS = {"bars", "joanjett", "spacetruckin", "thunderstruck", "loudness", "channel38", "channel18"}
 # Apps that take over the display hardware (DRM) themselves -- mpv,
 # Chromium. On a SPLITTER Pi, screen 0 stops SPLITTER while one runs (the
 # other screen goes dark) and starts it again afterwards.
@@ -161,6 +162,7 @@ APP_SCRIPTS = {
     "bars": "/opt/bars/bars.py",
     "loudness": "/opt/loudness/loudness.py",
     "channel38": "/opt/channel38/channel38.py",
+    "channel18": "/opt/channel18/channel18.py",
     "weatherstar": "/opt/weatherstar/weatherstar_launcher.py",
     "bebop": "/opt/bebop/bebop.py",
     "joanjett": "/opt/joanjett/main.py",
@@ -448,6 +450,7 @@ HW_CHECKS = {
     "loudness": check_loudness_mic,
     "weatherstar": check_internet,
     "channel38": check_internet,
+    "channel18": check_internet,
     "bebop": check_mpd,
     "joanjett": None,
     "tvdinner": check_tvdinner_media,
